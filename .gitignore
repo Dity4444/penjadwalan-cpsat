@@ -1,0 +1,48 @@
+node_modules/
+.next/
+out/
+dist/
+build/
+
+# Environment variables
+.env
+.env.local
+.env*.local
+
+# Debug logs
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Testing
+coverage/
+.nyc_output/
+
+# TypeScript
+*.tsbuildinfo
+next-env.d.ts
+
+# Python
+__pycache__/
+*.pyc
+
+# Log dan dump data
+*.log
+log_eksekusi/
+payload_dump.json
+scratch_query.js
+
+# Cadangan database dan hasil uji
+database/cadangan/
+python-ortools-service/hasil_uji_*/

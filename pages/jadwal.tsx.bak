@@ -1,0 +1,434 @@
+import { useState, useEffect } from 'react';
+import Layout from '@/components/Layout';
+import axios from 'axios';
+import { getCurrentAkademik } from '@/lib/mahasiswaAngkatan';
+
+interface JadwalDetail {
+  id: number;
+  mata_kuliah_nama: string;
+  mata_kuliah_kode: string;
+  sks: number;
+  tipe: string;
+  mata_kuliah_semester: number;
+  dosen_nama: string | null;
+  id_dosen: string | null;
+  ruangan_nama: string | null;
+  ruangan_kode: string | null;
+  hari: string | null;
+  jam_mulai: string | null;
+  jam_selesai: string | null;
+  tahun_ajaran: string;
+  semester: string;
+  kelas?: string | null;
+  jumlah_mahasiswa?: number;
+}
+
+interface Dosen {
+  id: number;
+  nama: string;
+  id_dosen: string;
+}
+
+export default function JadwalPage() {
+  const [jadwalList, setJadwalList] = useState<JadwalDetail[]>([]);
+  const [filteredJadwalList, setFilteredJadwalList] = useState<JadwalDetail[]>([]);
+  const [loading, setLoading] = useState(false);
+  const [tahunAjaran, setTahunAjaran] = useState(() => getCurrentAkademik().tahunAjaran);
+  const [semester, setSemester] = useState<'Ganjil' | 'Genap'>(() => getCurrentAkademik().semesterAkademik);
+  const [dosenList, setDosenList] = useState<Dosen[]>([]);
+  const [selectedDosen, setSelectedDosen] = useState<string>('');
+  const [selectedMKSemester, setSelectedMKSemester] = useState<string>('');
+  const [errorMsg, setErrorMsg] = useState<string>('');
+  const [successMsg, setSuccessMsg] = useState<string>('');
+  const [warningMsg, setWarningMsg] = useState<string>('');
+
+  const HARI_ORDER = ['Senin', 'Selasa', 'Rabu', 'Kamis', 'Jumat', 'Sabtu'];
+
+  // Hitung SKS per hari untuk dosen yang sedang difilter
+  const sksPerHariDosen = HARI_ORDER.reduce((acc, day) => {
+    const total = filteredJadwalList
+      .filter(j => j.hari === day && j.dosen_nama)
+      .reduce((sum, j) => sum + j.sks, 0);
+    if (total > 0) acc[day] = total;
+    return acc;
+  }, {} as Record<string, number>);
+
+
+  useEffect(() => {
+    fetchJadwal(tahunAjaran, semester, selectedDosen);
+    fetchDosen();
+  }, []);
+
+  useEffect(() => {
+    if (selectedMKSemester === '') {
+      setFilteredJadwalList(jadwalList);
+    } else {
+      setFilteredJadwalList(jadwalList.filter(j => Number(j.mata_kuliah_semester) === parseInt(selectedMKSemester)));
+    }
+  }, [selectedMKSemester, jadwalList]);
+
+  const fetchDosen = async () => {
+    try {
+      const response = await axios.get('/api/dosen');
+      setDosenList(response.data);
+    } catch (error) {
+      console.error('Error fetching dosen:', error);
+    }
+  };
+
+  const fetchJadwal = async (
+    ta: string = tahunAjaran,
+    sem: string = semester,
+    dosenId: string = selectedDosen
+  ) => {
+    try {
+      let url = `/api/jadwal?tahun_ajaran=${encodeURIComponent(ta)}&semester=${encodeURIComponent(sem)}`;
+      if (dosenId) {
+        url += `&dosen_id=${dosenId}`;
+      }
+      const response = await axios.get(url);
+      setJadwalList(response.data);
+      setFilteredJadwalList(response.data);
+    } catch (error) {
+      console.error('Error fetching jadwal:', error);
+    }
+  };
+
+  const handleGenerateSchedule = async () => {
+    if (
+      !confirm(
+        'Generate jadwal baru? Jadwal lama akan dihapus. Jumlah mahasiswa per mata kuliah akan diselaraskan dari data angkatan terlebih dahulu.'
+      )
+    ) {
+      return;
+    }
+
+    setLoading(true);
+    setErrorMsg('');
+    setSuccessMsg('');
+    setWarningMsg('');
+    try {
+      const response = await axios.post('/api/generate-schedule', {
+        tahun_ajaran: tahunAjaran,
+        semester: semester
+      });
+      const { count, unscheduled_count, warning, message } = response.data;
+      setSuccessMsg(message || `✅ Berhasil generate ${count} jadwal!`);
+      if (unscheduled_count > 0 && warning) {
+        setWarningMsg(warning);
+      }
+      // Panggil fetchJadwal dengan nilai eksplisit (bukan closure) agar data terbaru tampil
+      await fetchJadwal(tahunAjaran, semester, selectedDosen);
+    } catch (error: any) {
+      console.error('Error generating schedule:', error);
+      const rawMsg: string = error.response?.data?.error || 'Gagal generate jadwal. Pastikan data mata kuliah, dosen, dan ruangan sudah lengkap.';
+      setErrorMsg(rawMsg);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const sortedJadwalList = [...filteredJadwalList].sort((a, b) => {
+    // Baris tidak terjadwal (hari null) diletakkan di bawah
+    if (!a.hari && b.hari) return 1;
+    if (a.hari && !b.hari) return -1;
+    // Urutkan berdasarkan semester MK (semester 1 → 2 → 3 → dst)
+    const semesterCompare = (a.mata_kuliah_semester ?? 0) - (b.mata_kuliah_semester ?? 0);
+    if (semesterCompare !== 0) return semesterCompare;
+    // Dalam semester yang sama, urutkan berdasarkan nama MK
+    const nameCompare = a.mata_kuliah_nama.localeCompare(b.mata_kuliah_nama);
+    if (nameCompare !== 0) return nameCompare;
+    const kodeCompare = a.mata_kuliah_kode.localeCompare(b.mata_kuliah_kode);
+    if (kodeCompare !== 0) return kodeCompare;
+    const hariCompare = (a.hari || '').localeCompare(b.hari || '');
+    if (hariCompare !== 0) return hariCompare;
+    return (a.jam_mulai || '').localeCompare(b.jam_mulai || '');
+  });
+
+  return (
+    <Layout>
+      <div className="max-w-7xl mx-auto">
+        <div className="mb-6">
+          <h1 className="text-3xl font-bold text-primary mb-4">Jadwal Perkuliahan</h1>
+          
+          <div className="card mb-6">
+            <div className="flex flex-wrap gap-4 items-end">
+              <div>
+                <label className="label">Tahun Ajaran</label>
+                <input
+                  type="text"
+                  className="input-field"
+                  value={tahunAjaran}
+                  onChange={(e) => setTahunAjaran(e.target.value)}
+                  placeholder="2024/2025"
+                />
+              </div>
+              <div>
+                <label className="label">Semester</label>
+                <select
+                  className="input-field"
+                  value={semester}
+                  onChange={(e) => setSemester(e.target.value as 'Ganjil' | 'Genap')}
+                >
+                  <option value="Ganjil">Ganjil</option>
+                  <option value="Genap">Genap</option>
+                </select>
+              </div>
+              <div>
+                <label className="label">Filter Dosen</label>
+                <select
+                  className="input-field"
+                  value={selectedDosen}
+                  onChange={(e) => setSelectedDosen(e.target.value)}
+                >
+                  <option value="">Semua Dosen</option>
+                  {dosenList.map(dosen => (
+                    <option key={dosen.id} value={dosen.id}>
+                      {dosen.nama} ({dosen.id_dosen})
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="label">Filter Semester MK</label>
+                <select
+                  className="input-field"
+                  value={selectedMKSemester}
+                  onChange={(e) => setSelectedMKSemester(e.target.value)}
+                >
+                  <option value="">Semua Semester</option>
+                  {[1, 2, 3, 4, 5, 6, 7, 8].map(sem => (
+                    <option key={sem} value={sem}>Semester {sem}</option>
+                  ))}
+                  <option value="0">Pilihan</option>
+                </select>
+              </div>
+              <button
+                onClick={() => fetchJadwal(tahunAjaran, semester, selectedDosen)}
+                className="btn-secondary"
+              >
+                Lihat Jadwal
+              </button>
+              <button
+                onClick={handleGenerateSchedule}
+                disabled={loading}
+                className="btn-primary bg-secondary hover:bg-secondary-dark disabled:opacity-50"
+              >
+                {loading ? '⏳ Generating...' : '🤖 Generate Jadwal AI'}
+              </button>
+            </div>
+          </div>
+
+          {/* Panel Sukses */}
+          {successMsg && (
+            <div className="card bg-green-50 border-l-4 border-green-500 mb-4">
+              <div className="flex items-start gap-3">
+                <span className="text-green-600 text-xl">✅</span>
+                <div>
+                  <p className="font-semibold text-green-800">{successMsg}</p>
+                </div>
+                <button onClick={() => setSuccessMsg('')} className="ml-auto text-green-400 hover:text-green-700 text-lg font-bold">×</button>
+              </div>
+            </div>
+          )}
+
+          {/* Panel Warning: MK dikosongkan */}
+          {warningMsg && (
+            <div className="card border-l-4 border-yellow-400 bg-yellow-50 mb-4">
+              <div className="flex justify-between items-start mb-1">
+                <h3 className="font-bold text-yellow-800 text-sm">⚠️ Beberapa Mata Kuliah Dikosongkan</h3>
+                <button onClick={() => setWarningMsg('')} className="text-yellow-400 hover:text-yellow-700 text-lg font-bold leading-none">×</button>
+              </div>
+              <p className="text-sm text-yellow-700 mb-1">{warningMsg}</p>
+              <p className="text-xs text-yellow-600 mt-2">
+                💡 Atur dosen pengajar di halaman <strong>MK Dosen</strong>, lalu generate ulang jadwal.
+              </p>
+            </div>
+          )}
+
+          {/* Panel Error Diagnostik */}
+          {errorMsg && (
+            <div className="card border-l-4 border-red-500 bg-red-50 mb-4">
+              <div className="flex justify-between items-start mb-2">
+                <h3 className="font-bold text-red-700 text-sm">⚠️ Gagal Generate Jadwal</h3>
+                <button onClick={() => setErrorMsg('')} className="text-red-400 hover:text-red-700 text-lg font-bold leading-none">×</button>
+              </div>
+              <ul className="space-y-1.5">
+                {errorMsg.split('\n').map((line, i) => {
+                  if (!line.trim()) return null;
+                  const isHeader = line.startsWith('Tidak ada solusi');
+                  const isError = line.startsWith('❌');
+                  const isWarning = line.startsWith('⚠️');
+                  return (
+                    <li key={i} className={`text-sm rounded px-2 py-1 ${
+                      isHeader ? 'font-semibold text-red-800' :
+                      isError  ? 'bg-red-100 text-red-800' :
+                      isWarning ? 'bg-yellow-100 text-yellow-800' :
+                      'text-gray-700'
+                    }`}>
+                      {line}
+                    </li>
+                  );
+                })}
+              </ul>
+              <p className="text-xs text-gray-500 mt-3">
+                💡 Saran: periksa halaman <strong>Dosen</strong> (penugasan MK), <strong>Ruangan</strong> (kapasitas), dan <strong>Set Jadwal</strong> (MK yang dibuka).
+              </p>
+            </div>
+          )}
+
+          {loading && (
+            <div className="card bg-yellow-50 border-l-4 border-secondary mb-6">
+              <div className="flex items-center">
+                <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-secondary mr-4"></div>
+                <div>
+                  <h3 className="font-semibold text-secondary-dark">AI Sedang Bekerja...</h3>
+                  <p className="text-sm text-gray-600">Mengoptimalkan jadwal dengan algoritma CP-SAT OR-Tools</p>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* Panel Distribusi SKS Per Hari (muncul saat ada filter dosen) */}
+          {selectedDosen && Object.keys(sksPerHariDosen).length > 0 && (
+            <div className="card bg-gradient-to-r from-slate-50 to-slate-100 mb-4">
+              <div className="text-sm font-semibold text-gray-700 mb-3">Distribusi SKS per Hari — Dosen Terpilih</div>
+              <div className="flex flex-wrap gap-3">
+                {HARI_ORDER.map(day => {
+                  const sks = sksPerHariDosen[day];
+                  if (!sks) return null;
+                  const pct = Math.round((sks / 9) * 100);
+                  const barColor = sks > 9 ? 'bg-red-500' : sks >= 7 ? 'bg-orange-400' : 'bg-green-500';
+                  const textColor = sks > 9 ? 'text-red-700' : sks >= 7 ? 'text-orange-700' : 'text-green-700';
+                  const badgeBg = sks > 9 ? 'border-red-200' : sks >= 7 ? 'border-orange-200' : 'border-gray-200';
+                  return (
+                    <div key={day} className={`flex-1 min-w-[90px] rounded-lg border p-3 bg-white ${badgeBg}`}>
+                      <div className="text-xs font-semibold text-gray-600 mb-1">{day}</div>
+                      <div className={`text-lg font-bold ${textColor}`}>{sks} SKS</div>
+                      <div className="mt-1.5 h-1.5 w-full bg-gray-200 rounded-full overflow-hidden">
+                        <div
+                          className={`h-full rounded-full transition-all ${barColor}`}
+                          style={{ width: `${Math.min(pct, 100)}%` }}
+                        />
+                      </div>
+                      <div className="text-xs text-gray-400 mt-1">{Math.min(pct, 100)}% dari max 9</div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+        </div>
+
+        {filteredJadwalList.length === 0 ? (
+          <div className="card text-center py-12">
+            <div className="text-6xl mb-4">📅</div>
+            <h3 className="text-xl font-semibold text-gray-700 mb-2">Belum Ada Jadwal</h3>
+            <p className="text-gray-500 mb-4">Generate jadwal menggunakan AI untuk memulai</p>
+          </div>
+        ) : (
+          <div className="card">
+            <div className="overflow-x-auto">
+              <table className="min-w-full divide-y divide-gray-200">
+                <thead className="bg-gray-50">
+                  <tr>
+                    <th className="px-4 py-2 text-left text-xs font-medium text-gray-500 uppercase">Mata Kuliah</th>
+                    <th className="px-4 py-2 text-left text-xs font-medium text-gray-500 uppercase">Kelas</th>
+                    <th className="px-4 py-2 text-left text-xs font-medium text-gray-500 uppercase">Semester MK</th>
+                    <th className="px-4 py-2 text-left text-xs font-medium text-gray-500 uppercase">Dosen</th>
+                    <th className="px-4 py-2 text-left text-xs font-medium text-gray-500 uppercase">Hari</th>
+                    <th className="px-4 py-2 text-left text-xs font-medium text-gray-500 uppercase">Waktu</th>
+                    <th className="px-4 py-2 text-left text-xs font-medium text-gray-500 uppercase">Ruangan</th>
+                    <th className="px-4 py-2 text-left text-xs font-medium text-gray-500 uppercase">Tipe</th>
+                  </tr>
+                </thead>
+                <tbody className="bg-white divide-y divide-gray-200">
+                  {sortedJadwalList.map((jadwal, idx) => {
+                    const isUnscheduled = !jadwal.hari;
+                    return (
+                      <tr
+                        key={jadwal.id}
+                        className={`hover:bg-gray-100 ${
+                          isUnscheduled
+                            ? 'bg-red-50 border-l-4 border-red-400'
+                            : idx % 2 === 0 ? 'bg-white' : 'bg-gray-50'
+                        }`}
+                      >
+                        <td className="px-4 py-3 text-sm">
+                          <div className="font-medium text-gray-900">
+                            {jadwal.mata_kuliah_nama}
+                            {jadwal.kelas ? ` - Kelas ${jadwal.kelas}` : ''}
+                          </div>
+                          <div className="text-gray-500 text-xs">{jadwal.mata_kuliah_kode} ({jadwal.sks} SKS)</div>
+                          {isUnscheduled && (
+                            <span className="inline-flex items-center mt-1 px-2 py-0.5 rounded-full text-xs font-semibold bg-red-100 text-red-700 border border-red-300">
+                              ⚠ Belum Terjadwal
+                            </span>
+                          )}
+                        </td>
+                        <td className="px-4 py-3 whitespace-nowrap text-sm text-gray-900">
+                          {jadwal.kelas ? `Kelas ${jadwal.kelas}` : '-'}
+                        </td>
+                        <td className="px-4 py-3 whitespace-nowrap text-sm text-gray-900">
+                          {Number(jadwal.mata_kuliah_semester) === 0 ? (
+                            <span className="inline-flex items-center px-2 py-0.5 rounded-full text-xs font-semibold bg-purple-100 text-purple-800">
+                              Pilihan
+                            </span>
+                          ) : (
+                            `Semester ${jadwal.mata_kuliah_semester}`
+                          )}
+                        </td>
+                        <td className="px-4 py-3 text-sm">
+                          {jadwal.dosen_nama ? (
+                            <>
+                              <div className="text-gray-900">{jadwal.dosen_nama}</div>
+                              <div className="text-gray-500 text-xs">{jadwal.id_dosen}</div>
+                            </>
+                          ) : (
+                            <span className="text-red-400 italic text-xs">— Dosen belum ditugaskan</span>
+                          )}
+                        </td>
+                        <td className="px-4 py-3 whitespace-nowrap text-sm text-gray-900">
+                          {jadwal.hari || <span className="text-red-400 italic text-xs">—</span>}
+                        </td>
+                        <td className="px-4 py-3 whitespace-nowrap text-sm font-medium text-gray-900">
+                          {jadwal.jam_mulai && jadwal.jam_selesai
+                            ? `${jadwal.jam_mulai} - ${jadwal.jam_selesai}`
+                            : <span className="text-red-400 italic text-xs">—</span>
+                          }
+                        </td>
+                        <td className="px-4 py-3 whitespace-nowrap text-sm text-gray-900">
+                          {jadwal.ruangan_nama ? (
+                            <>
+                              {jadwal.ruangan_nama}
+                              <span className="text-gray-500 text-xs ml-1">({jadwal.ruangan_kode})</span>
+                            </>
+                          ) : isUnscheduled ? (
+                            <span className="text-red-400 italic text-xs">—</span>
+                          ) : (
+                            <span className="text-gray-400 italic">Online</span>
+                          )}
+                        </td>
+                        <td className="px-4 py-3 whitespace-nowrap text-sm">
+                          <span className={`px-2 py-1 rounded-full text-xs ${
+                            jadwal.tipe === 'daring'
+                              ? 'bg-blue-100 text-blue-800'
+                              : jadwal.tipe === 'bauran'
+                              ? 'bg-yellow-100 text-yellow-800'
+                              : 'bg-green-100 text-green-800'
+                          }`}>
+                            {jadwal.tipe === 'daring' ? 'Daring' : jadwal.tipe === 'bauran' ? 'Bauran' : 'Luring'}
+                          </span>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        )}
+      </div>
+    </Layout>
+  );
+}
